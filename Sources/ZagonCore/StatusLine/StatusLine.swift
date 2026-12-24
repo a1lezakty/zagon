@@ -76,7 +76,7 @@ public enum StatusLine {
         let last = row.count == 3 ? String(row[2]) : nil
         // A damaged file must not put a wild number on a line.
         let known = row.count == 3 ? Double(row[1]).flatMap { $0 > 0 && $0 <= ts ? $0 : nil } : nil
-        if reading == last || reading == nil && last != nil { return known }
+        if let last, reading == last || reading == nil { return known }
         let measured = last.flatMap { last in reading.map { changed(from: last, to: $0) } } == true ? ts : known
         let running = rows.filter { r in
             guard !r.hasPrefix(mine), let p = r.split(separator: " ").first.flatMap({ Int32($0) }), p > 0 else { return false }
