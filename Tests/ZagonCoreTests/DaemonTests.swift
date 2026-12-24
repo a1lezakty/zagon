@@ -68,9 +68,22 @@ import Testing
         #expect(StatusLine.spoolLine(input(63), ts: t + 71, paths: paths) != nil)     // a minute later: refreshed
         #expect(StatusLine.spoolLine(input(63, session: "s2"), ts: t + 72, paths: paths) != nil)  // per session
         #expect(StatusLine.spoolLine(Array("{}".utf8), ts: t + 73, paths: paths) == nil)        // no reading at all
+        // When a reading was got is known per process; an unknown or damaged time is left out.
+        func measured(_ pct: Int, _ at: Double, pid: Int32) -> Double? {
+            JValue.parse(Array((StatusLine.spoolLine(input(pct, session: "s3"), ts: at, paths: paths, pid: pid) ?? "").utf8))?["measured"]?.double
+        }
+        let me = getpid()
+        #expect(measured(40, t, pid: me) == nil && measured(82, t + 1, pid: 1) == nil)   // first seen with a reading
+        #expect(measured(41, t + 2, pid: me) == t + 2 && measured(82, t + 3, pid: 1) == nil && measured(41, t + 4, pid: me) == t + 2)
+        for bad in ["nan", "1e300", "-5", "x"] {
+            Sys.writeFile(paths.spool + "/.readers-s3", Array("\(me) \(bad) \(StatusLine.limitsLine(input(41, session: "s3"), ts: 0)!.line)".utf8))
+            Sys.writeFile(paths.spool + "/.limits-s3", [])
+            #expect(measured(41, t + 5, pid: me) == nil)
+        }
+        #expect(Sys.callerPid() ?? 0 > 0)
         // Old state files go with old spool days.
         let store = try Store(path: ":memory:")
         try SpoolIngest.run(store: store, spoolDir: paths.spool, retainDays: 7, now: Sys.now() + 8 * 86400)
-        #expect(Sys.listDir(paths.spool).filter { $0.hasPrefix(".limits-") }.isEmpty)
+        #expect(Sys.listDir(paths.spool).filter { $0.hasPrefix(".limits-") || $0.hasPrefix(".readers-") }.isEmpty)
     }
 }

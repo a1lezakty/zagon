@@ -16,7 +16,7 @@ public enum StatusLine {
 
     /// Spool line with the limit readings, nil if the input has none. `configDir`: `CLAUDE_CONFIG_DIR` of the Claude
     /// Code that runs the status line (its account, `Accounts`); nil = not set: written as `""` (the default account), so
-    /// only a line of a zagon before accounts has no `config_dir`. `measured`: see `spoolLine`.
+    /// only a line of a zagon before accounts has no `config_dir`. `measured`: see `measuredAt`.
     public static func limitsLine(_ input: [UInt8], ts: Double, measured: Double? = nil,
                                   configDir: String? = HookSpool.claudeConfigDir) -> (line: String, text: String)? {
         guard let v = JValue.parse(input), let rl = v["rate_limits"] else { return nil }
@@ -40,38 +40,52 @@ public enum StatusLine {
 
     /// The spool line of a reading, nil when there is nothing to spool: a reading is spooled only when it changed or
     /// `refresh` seconds passed for this session. Claude Code redraws the status line every few seconds, and each spool
-    /// line wakes the daemon. The last reading of a session lives in `spool/.limits-<session>`
-    /// ("<ts> [<measured> ]<reading>"); SpoolIngest removes old ones.
-    ///
-    /// `measured` = when the session got its reading from the API, as far as seen here. A redraw only repeats what the
-    /// session last got, so that is when its values changed, or when they came to a session first drawn without any
-    /// (`spool/.unread-<session>`). Not known (left out): a session first seen with a reading (`/clear` gives the process
-    /// a new id and keeps the old reading; zagon installed under a running session) until it changes. `live`: the
-    /// input is the API's own event, not a redraw.
-    static func spoolLine(_ input: [UInt8], ts: Double, paths: ZagonPaths, live: Bool = false) -> String? {
+    /// line wakes the daemon. The last reading of a session lives in `spool/.limits-<session>` ("<ts> <reading>");
+    /// SpoolIngest removes old ones. `pid`: the Claude Code process that draws, see `measuredAt`. `live`: the input is the
+    /// API's own event, not a redraw.
+    static func spoolLine(_ input: [UInt8], ts: Double, paths: ZagonPaths, pid: Int32? = Sys.callerPid(), live: Bool = false) -> String? {
         let sid = JValue.parse(input)?["session_id"]?.string ?? ""
         let safe = String(sid.unicodeScalars.filter { $0.properties.isAlphabetic || ("0"..."9").contains($0) || $0 == "-" }
             .prefix(64).map(Character.init))
-        let state = paths.spool + "/.limits-" + (safe.isEmpty ? "none" : safe), unread = paths.spool + "/.unread-" + safe
-        guard let reading = limitsLine(input, ts: 0)?.line else {
-            if !safe.isEmpty, !Sys.exists(state), !Sys.exists(unread) {
-                Sys.mkdirs(paths.spool)
-                _ = Sys.writeFile(unread, [], mode: 0o600)
-            }
-            return nil
+        let line = limitsLine(input, ts: 0)?.line
+        var measured: Double? = live ? ts : nil
+        if !live, !safe.isEmpty, let pid { measured = measuredAt(line, session: safe, pid: pid, ts: ts, paths: paths) }
+        guard let reading = line else { return nil }
+        let state = paths.spool + "/.limits-" + (safe.isEmpty ? "none" : safe)
+        if let b = Sys.readFile(state) {
+            let s = String(decoding: b, as: UTF8.self)
+            if let sp = s.firstIndex(of: " "), let at = Double(s[..<sp]), s[s.index(after: sp)...] == reading,
+               ts - at < refresh, ts >= at { return nil }
         }
-        var measured: Double?
-        if let b = Sys.readFile(state), case let s = String(decoding: b, as: UTF8.self), let brace = s.firstIndex(of: "{") {
-            let head = s[..<brace].split(separator: " ").map { Double($0) }, last = String(s[brace...])
-            if let at = head.first ?? nil, last == reading, ts - at < refresh, ts >= at { return nil }
-            measured = changed(from: last, to: reading) ? ts : head.count > 1 ? head[1] : nil
-        } else if Sys.exists(unread) {
-            measured = ts
-        }
-        if live { measured = ts } else if safe.isEmpty { measured = nil }  // sessions without an id share one file
         Sys.mkdirs(paths.spool)
-        _ = Sys.writeFile(state, Array("\(HookSpool.fmt(ts)) \(measured.map { HookSpool.fmt($0) + " " } ?? "")\(reading)".utf8), mode: 0o600)
+        _ = Sys.writeFile(state, Array("\(HookSpool.fmt(ts)) \(reading)".utf8), mode: 0o600)
         return limitsLine(input, ts: ts, measured: measured)?.line
+    }
+
+    /// When the process that draws the status line got `reading` from the API, as far as seen here; nil = not known. A
+    /// redraw only repeats what the process last got, so that is when its values changed, or when they came to a process
+    /// that had first drawn the session without any. Not known: a session a process first draws with a reading (`/clear`
+    /// and `/resume` change the session of a process that keeps its old reading; zagon installed under a running one)
+    /// until it changes. Per process, not per session: one session open in two terminals is drawn by both, each with the
+    /// reading it last got. Lives in `spool/.readers-<session>`, a line "<pid> <measured or -> <reading or nothing>" for
+    /// each running process; written only when a reading changes, removed by SpoolIngest like `.limits-<session>`.
+    static func measuredAt(_ reading: String?, session: String, pid: Int32, ts: Double, paths: ZagonPaths) -> Double? {
+        let file = paths.spool + "/.readers-" + session, mine = "\(pid) "
+        let rows = Sys.readFile(file).map { String(decoding: $0, as: UTF8.self).split(separator: "\n").map(String.init) } ?? []
+        let row = rows.first { $0.hasPrefix(mine) }?.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: false) ?? []
+        let last = row.count == 3 ? String(row[2]) : nil
+        // A damaged file must not put a wild number on a line.
+        let known = row.count == 3 ? Double(row[1]).flatMap { $0 > 0 && $0 <= ts ? $0 : nil } : nil
+        if reading == last || reading == nil && last != nil { return known }
+        let measured = last.flatMap { last in reading.map { changed(from: last, to: $0) } } == true ? ts : known
+        let running = rows.filter { r in
+            guard !r.hasPrefix(mine), let p = r.split(separator: " ").first.flatMap({ Int32($0) }), p > 0 else { return false }
+            return kill(p, 0) == 0 || errno == EPERM
+        }
+        Sys.mkdirs(paths.spool)
+        _ = Sys.writeFile(file, Array((running + ["\(pid) \(measured.map(HookSpool.fmt) ?? "-") \(reading ?? "")"])
+            .joined(separator: "\n").utf8), mode: 0o600)
+        return measured
     }
 
     /// Whether a window of the reading has other values than before. One that is gone is no news from the API.

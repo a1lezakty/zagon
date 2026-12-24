@@ -183,20 +183,37 @@ public enum Sys {
     /// ponytail: Linux only; macOS would need sysctl(KERN_PROC_PID) for the shell's parent.
     public static func clientPid() -> Int32? {
         #if os(Linux)
-        var p = getppid()
-        for _ in 0..<3 {
-            guard let comm = readFile("/proc/\(p)/comm").map({ String(decoding: $0.prefix { $0 != 0x0A }, as: UTF8.self) }),
-                  ["sh", "bash", "dash", "zsh", "ksh", "fish"].contains(comm),
-                  let stat = readFile("/proc/\(p)/stat").map({ String(decoding: $0, as: UTF8.self) }),
-                  let close = stat.lastIndex(of: ")") else { break }
-            // `pid (comm) state ppid …`; comm may hold spaces and parentheses, so split after the last ')'
-            let fields = stat[stat.index(after: close)...].split(separator: " ")
-            guard fields.count > 1, let pp = Int32(fields[1]), pp > 1 else { break }
-            p = pp
-        }
-        return p
+        return callerPid() ?? getppid()
         #else
         return nil
+        #endif
+    }
+
+    /// The same on every system, for the status line (`StatusLine.measuredAt`); nil when the parent cannot be read.
+    static func callerPid() -> Int32? {
+        var p = getppid()
+        for _ in 0..<3 {
+            guard let (comm, parent) = process(p) else { return nil }
+            guard ["sh", "bash", "dash", "zsh", "ksh", "fish"].contains(comm), parent > 1 else { break }
+            p = parent
+        }
+        return p
+    }
+
+    /// Name and parent of a process.
+    static func process(_ pid: Int32) -> (comm: String, parent: Int32)? {
+        #if canImport(Darwin)
+        var mib = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid], info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.stride
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
+        let comm = withUnsafeBytes(of: &info.kp_proc.p_comm) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        return (comm, info.kp_eproc.e_ppid)
+        #else
+        // `pid (comm) state ppid …`; comm may hold spaces and parentheses, so split after the last ')'
+        guard let stat = readFile("/proc/\(pid)/stat").map({ String(decoding: $0, as: UTF8.self) }),
+              let open = stat.firstIndex(of: "("), let close = stat.lastIndex(of: ")") else { return nil }
+        let fields = stat[stat.index(after: close)...].split(separator: " ")
+        guard fields.count > 1, let parent = Int32(fields[1]) else { return nil }
+        return (String(stat[stat.index(after: open)..<close]), parent)
         #endif
     }
 

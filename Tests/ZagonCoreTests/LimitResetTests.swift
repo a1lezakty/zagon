@@ -177,4 +177,121 @@ import Testing
         try draw("idle", 3)
         #expect(try week(s) == 3)
     }
+
+    /// An idle session re-sent 2 % just before the first 2 % after the reset: the reading that proves the reset is no
+    /// duplicate, the limit stays shown.
+    @Test func theFirstReadingAfterAResetIsStoredBesideTheSameReSentOne() throws {
+        let s = try Store(path: ":memory:"), at = T0 + hour
+        try line(s, "a", 86, at: T0, measured: T0)
+        try line(s, "idle", 2, at: at - 30, measured: T0 - 40 * hour)
+        try line(s, "a", 2, at: at, measured: at)
+        #expect(try week(s) == 2)
+        #expect(try s.db.one("SELECT count(*) FROM meta WHERE key LIKE 'limit_reset:%'") { $0.int(0) } == 1)
+    }
+
+    /// Spooled a while after it was read (another process of the session had just sent the same): still a reset. A late
+    /// report of the period before does not take its place.
+    @Test func aResetIsSeenLateAndKeptFromAnOlderPeriod() throws {
+        let s = try Store(path: ":memory:"), next = resets + 7 * 86400
+        try line(s, "a", 50, at: T0, measured: T0)
+        try line(s, "a", 80, at: resets + hour, measured: resets + hour, resets: next)
+        try line(s, "b", 3, at: resets + 2 * hour, measured: resets + 2 * hour - minute, resets: next)
+        #expect(try week(s) == 3)
+        try line(s, "old", 10, at: resets + 3 * hour, measured: T0 + hour)
+        try line(s, "a", 80, at: resets + 3 * hour, measured: resets + hour, resets: next)
+        #expect(try week(s) == 3)
+    }
+
+    #if os(Linux)
+    /// A stand-in for a Claude Code process: a shell under the name `claude` that draws the status line with the input
+    /// files it is told, so `zagon statusline` sees one caller for all its draws.
+    final class Process {
+        let child: Child, dir: String
+        init(_ dir: String) throws {
+            self.dir = dir
+            if !Sys.exists(dir + "/claude") {
+                try FileManager.default.copyItem(atPath: Sys.realPath("/bin/sh") ?? "/bin/sh", toPath: dir + "/claude")
+            }
+            child = try Child([dir + "/claude", "-c", "while read f; do \(Sys.shellQuote(zagonBin)) statusline < \"$f\" > /dev/null; echo ok; done"],
+                              env: ["ZAGON_DIR": dir, "PATH": "/usr/bin:/bin"], stdin: true, stdout: true)
+        }
+        /// nil = drawn before the first answer: no limits.
+        func draw(_ session: String, _ pct: Int?, resets: Double) throws {
+            let limits = pct.map { #","rate_limits":{"seven_day":{"used_percentage":\#($0),"resets_at":\#(resets)}}"# } ?? "", f = dir + "/input"
+            Sys.writeFile(f, Array(#"{"session_id":"\#(session)"\#(limits)}"#.utf8))
+            _ = Sys.writeAll(fd: child.input, Array((f + "\n").utf8))
+            #expect(try child.readOutput(line: true) == Array("ok\n".utf8))
+        }
+    }
+
+    /// One session open in two terminals: both draw it, each with the percent it last got.
+    @Test(.enabled(if: Sys.exists(zagonBin))) func twoProcessesOfOneSessionAreNoReset() throws {
+        let dir = makeTempDir(), s = try Store(path: ":memory:"), r = (Sys.now() + 86400).rounded()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        var c = NotifyConfig()
+        c.quiet = nil; c.summaryAt = nil; c.worklogAt = nil
+        let n = Notifier(store: s, config: c, channels: [])
+        n.log = { _ in }
+        let idle = try Process(dir), works = try Process(dir)
+        var sent: [String] = []
+        func draw(_ p: Process, _ pct: Int?) throws -> Double? {
+            try p.draw("s", pct, resets: r)
+            try SpoolIngest.run(store: s, spoolDir: dir + "/spool")
+            sent += try n.tick()
+            return try week(s)
+        }
+        _ = try draw(idle, nil); _ = try draw(idle, 40); _ = try draw(works, nil)
+        #expect(try draw(works, 82) == 82)
+        for _ in 0..<3 {
+            #expect(try draw(idle, 40) == 82)
+            #expect(try draw(works, 82) == 82)
+        }
+        #expect(try s.db.one("SELECT count(*) FROM meta WHERE key LIKE 'limit_reset:%'") { $0.int(0) } == 0)
+        #expect(sent == ["limit:claude:seven_day:80"])
+        // A real reset, then the same: the idle one's 40 % is from before it.
+        for pct in [0, 1, 2] {
+            #expect(try draw(works, pct) == Double(pct))
+            #expect(try draw(idle, 40) == Double(pct))
+        }
+        #expect(sent == ["limit:claude:seven_day:80"])
+    }
+
+    /// Only a weekly window, so every percent after the reset was seen on the way up before it; an old pane of the same
+    /// session goes on re-sending the 86 %.
+    @Test(.enabled(if: Sys.exists(zagonBin))) func percentsSeenBeforeTheResetCountAgainAfterIt() throws {
+        let dir = makeTempDir(), s = try Store(path: ":memory:"), r = (Sys.now() + 86400).rounded()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let old = try Process(dir), works = try Process(dir)
+        func draw(_ p: Process, _ session: String, _ pct: Int?) throws -> Double? {
+            try p.draw(session, pct, resets: r)
+            try SpoolIngest.run(store: s, spoolDir: dir + "/spool")
+            return try week(s)
+        }
+        _ = try draw(old, "s", nil); _ = try draw(works, "s", nil)
+        for pct in [0, 1, 2, 3, 40, 86] {
+            #expect(try draw(works, "s", pct) == Double(pct))
+            #expect(try draw(old, "s", pct) == Double(pct))
+        }
+        for pct in [0, 1, 2, 3] {
+            #expect(try draw(works, "s", pct) == Double(pct))
+            #expect(try draw(old, "s", 86) == Double(pct))
+        }
+    }
+
+    /// `/resume` in a process that has a reading, into a session last drawn with a higher one: its old percent under
+    /// another id is not a new answer. The next answer counts.
+    @Test(.enabled(if: Sys.exists(zagonBin))) func resumingAnotherSessionIsNoReset() throws {
+        let dir = makeTempDir(), s = try Store(path: ":memory:"), r = (Sys.now() + 86400).rounded()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let a = try Process(dir), b = try Process(dir)
+        try a.draw("s1", nil, resets: r); try a.draw("s1", 40, resets: r)
+        try b.draw("s2", nil, resets: r); try b.draw("s2", 82, resets: r)
+        try a.draw("s2", 40, resets: r)
+        try SpoolIngest.run(store: s, spoolDir: dir + "/spool")
+        #expect(try week(s) == 82)
+        try a.draw("s2", 83, resets: r)
+        try SpoolIngest.run(store: s, spoolDir: dir + "/spool")
+        #expect(try week(s) == 83)
+    }
+    #endif
 }

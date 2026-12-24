@@ -224,7 +224,8 @@ opened, the menu bar, then the Day, Week and Calendar windows.
   Max) and from Codex's own session files. Zagon never reads or stores OAuth tokens, cookies or credential files,
   and it does not call any usage API. So it shows the 5-hour and weekly windows, and the last reading when no
   session is running. The current reading is the highest one of the newest window, from any session or connected
-  server: a session left open keeps re-sending its older, lower reading.
+  server: a session left open keeps re-sending its older, lower reading. When the limit is reset before its window ends
+  (the percent drops, the reset time stays), the highest one since that reset: older readings re-sent after it are left out.
 - **Two Claude Code accounts on one machine** (`CLAUDE_CONFIG_DIR=~/.claude-work claude …` next to the usual
   `~/.claude`) are kept apart. The other account must run zagon's hooks and status line too (its own `settings.json`,
   or a link to `~/.claude/settings.json`); then its first hook adds its transcripts

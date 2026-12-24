@@ -133,11 +133,16 @@ public final class Store {
     func limitReset(_ s: LimitSnapshot) throws -> Timestamp? { try Store.limitReset(db, s) }
 
     static func limitReset(_ db: SQLite, _ s: LimitSnapshot) throws -> Timestamp? {
-        guard let r = s.resetsAt,
-              let v = try db.one("SELECT value FROM meta WHERE key = ?", [.text("limit_reset:" + Store.limitKey(s))], { $0.text(0) }) ?? nil
+        guard let r = s.resetsAt, let last = try lastReset(db, s), abs(last.resets - r) < 120 else { return nil }
+        return last.since
+    }
+
+    /// The stored reset of the limit, of whatever period.
+    static func lastReset(_ db: SQLite, _ s: LimitSnapshot) throws -> (since: Timestamp, resets: Timestamp)? {
+        guard let v = try db.one("SELECT value FROM meta WHERE key = ?", [.text("limit_reset:" + limitKey(s))], { $0.text(0) }) ?? nil
         else { return nil }
         let p = v.split(separator: " ").compactMap { Double($0) }
-        return p.count == 2 && abs(p[1] - r) < 120 ? p[0] : nil
+        return p.count == 2 ? (p[0], p[1]) : nil
     }
 
     /// How far below the period's highest percent a new reading must be to mean a reset. Sessions working at the same
@@ -148,16 +153,19 @@ public final class Store {
     /// highest percent of its period up to `at`. Higher readings taken in since are re-sent ones and go (an import tells
     /// of the reset late); the thresholds may be notified again. `imported`: another store saw the reset, so the first one
     /// known here in this period may show only in the higher readings after it.
-    func noteLimitReset(_ s: LimitSnapshot, at: Timestamp, imported: Bool = false) throws {
-        guard let resets = s.resetsAt else { return }
+    /// Returns whether it recorded one.
+    @discardableResult
+    func noteLimitReset(_ s: LimitSnapshot, at: Timestamp, imported: Bool = false) throws -> Bool {
+        guard let resets = s.resetsAt else { return false }
+        if let last = try Store.lastReset(db, s), last.resets > resets + 120 { return false }  // a late report of an older period
         let known = try limitReset(s), since = known ?? resets - 8 * 86400
-        guard at > since else { return }
+        guard at > since else { return false }
         let series: [SQLValue] = [.text(s.tool.rawValue), .text(s.account), .text(s.window), .real(resets)]
         let peak = try db.one("""
             SELECT max(used_pct) FROM limit_snapshot WHERE tool = ? AND account = ? AND window = ? AND abs(resets_at - ?) < 120
               AND ts >= ? AND ts <= ?
             """, series + [.real(since), .real(imported && known == nil ? .infinity : at)]) { $0.optReal(0) } ?? nil
-        guard let peak, peak - s.usedPct >= Store.resetDrop else { return }
+        guard let peak, peak - s.usedPct >= Store.resetDrop else { return false }
         try db.run("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
                    [.text("limit_reset:" + Store.limitKey(s)), .text("\(at) \(resets)")])
         try db.run("""
@@ -165,6 +173,7 @@ public final class Store {
               AND ts >= ? AND used_pct >= ?
             """, series + [.real(at), .real(s.usedPct + Store.resetDrop)])
         try db.run("DELETE FROM meta WHERE substr(key, 1, length(?1)) = ?1", [.text("notify:limit:\(Store.limitKey(s)):")])
+        return true
     }
 
     /// The last reset of each limit (`limitReset`) as a table for `WITH`, and the condition that a `limit_snapshot` row is

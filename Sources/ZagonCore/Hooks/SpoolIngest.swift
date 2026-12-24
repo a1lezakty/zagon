@@ -47,7 +47,7 @@ public enum SpoolIngest {
         let files = entries.filter { $0.hasSuffix(".ndjson") }
         let oldest = Sys.utcDay(now - Double(retainDays) * 86400)
         // Last status-line readings of sessions (StatusLine.spoolLine) go with the spool files of their age.
-        for name in entries where name.hasPrefix(".limits-") || name.hasPrefix(".unread-") {
+        for name in entries where name.hasPrefix(".limits-") || name.hasPrefix(".readers-") {
             if let m = Sys.mtime(spoolDir + "/" + name), m < now - Double(retainDays) * 86400 { Sys.remove(spoolDir + "/" + name) }
         }
         // Cursor's lines are its only record of time (CursorSource): kept 40 days, beyond Claude Code's 30-day cleanup,
@@ -121,22 +121,21 @@ public enum SpoolIngest {
             let account = try names.name(configDir) ?? v["session_id"]?.string.flatMap { sid in
                 try store.db.one("SELECT account FROM session WHERE id = ?", [.text("\(tool.rawValue):\(sid)")]) { $0.text(0) } ?? nil
             } ?? Accounts.defaultName
-            let measured = v["measured"]?.double
+            let measured = v["measured"]?.double.flatMap { $0 <= ts ? $0 : nil }
             for (window, minutes) in windowMinutes.sorted(by: { $0.key < $1.key }) {
                 guard let pct = v[window + "_pct"]?.double else { continue }
                 let resets = v[window + "_resets_at"]?.double
                 let s = LimitSnapshot(tool: tool, window: window, usedPct: pct, resetsAt: resets, windowMinutes: minutes, ts: ts,
                                       account: account)
-                if measured == ts {
-                    try store.noteLimitReset(s, at: ts)
-                } else if let reset = try store.limitReset(s), (measured ?? 0) < reset {
+                let reset = try measured.map { try store.noteLimitReset(s, at: $0) } ?? false
+                if let since = try store.limitReset(s), (measured ?? 0) < since {
                     continue  // got before the limit was reset, or not known when: an idle session re-sends it
                 }
                 let last = try store.db.one("""
                     SELECT used_pct, resets_at, ts FROM limit_snapshot WHERE tool = ? AND account = ? AND window = ?
                     ORDER BY ts DESC LIMIT 1
                     """, [.text(tool.rawValue), .text(account), .text(window)]) { ($0.real(0), $0.optReal(1), $0.real(2)) }
-                if let last, last.0 == pct, last.1 == resets, ts - last.2 < limitRefresh, ts >= last.2 { continue }
+                if !reset, let last, last.0 == pct, last.1 == resets, ts - last.2 < limitRefresh, ts >= last.2 { continue }
                 try store.addLimitSnapshot(s)
                 res.limits += 1
             }

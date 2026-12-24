@@ -442,13 +442,16 @@ is the highest percent of the newest window period (`resets_at` within 2 minutes
 from the highest percent of the period up to its first reading (`Store.paceBase`).
 
 A limit can also be reset in the middle of its period: the percent drops, `resets_at` stays. `measured` on a `limits`
-line (0.1.10, `StatusLine.spoolLine`) = when that session got the reading from the API: its values changed then, or came
-to a session first drawn without any (`spool/.unread-<session>`); `zagon claude-wrap` readings are always measured at
-`ts`. Not known = left out: a session first seen with a reading (a new id after `/clear`, zagon installed under a running
-session) until it changes. A reading measured at its `ts` and at least 5 points (`Store.resetDrop`) below the period's
-highest is a reset (`Store.noteLimitReset`): `meta` `limit_reset:<Store.limitKey>` = `<since> <resets_at>`. For the rest of
+line (0.1.10, `StatusLine.measuredAt`) = when the Claude Code process that draws the status line (`Sys.callerPid`) got the
+reading from the API: its values changed then, or came to a process that had first drawn the session without any. Kept per
+process of a session in `spool/.readers-<session>` (one session can be open in two terminals, each re-sending its own
+reading; processes that ended are dropped), removed with spool days; `zagon claude-wrap` readings are always measured at
+`ts`. Not known = left out: a session a process first draws with a reading (after `/clear` or `/resume`, zagon installed
+under a running one) until it changes, and a status line not started by Claude Code itself or a shell of its. A reading
+at least 5 points (`Store.resetDrop`) below the period's highest up to when it was measured is a reset (`Store.noteLimitReset`): `meta` `limit_reset:<Store.limitKey>` = `<since> <resets_at>`. For the rest of
 that period lines measured before it (or not known when) are not stored, readings before it do not count (current reading,
-pace, limit growth, the notice at the period's end), and the limit notifications of the window may be sent again. Only
+pace, limit growth, the notice at the period's end), and the limit notifications of the window may be sent again. Stored readings of the period from the reset on that are at
+least 5 points above the one that proves it are deleted: they were re-sent ones. Only
 Claude Code readings (status line, wrapper) tell of a reset; Codex ones do not carry it.
 
 ## Settings (`~/.zagon/config.toml`)
