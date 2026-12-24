@@ -53,7 +53,7 @@ private func h(_ x: Double) -> Double { D0 + x * H }
         // Not counted, not asked again, not a task yet.
         #expect(try x.tasks.list().isEmpty && TaskTime.compute(x.f.store, from: D0, to: D0 + 86400).lines.keys.allSatisfy { $0 == nil })
         let again = try x.s.suggest(day, now: h(21))
-        #expect(try !again.made && x.calls.n == 1 && again.drafts.map(\.id) == ["N1", "N2"] && x.s.drafts().count == 2)
+        #expect(try !again.made && x.calls.n == 1 && again.drafts.map(\.id) == ["N1", "N2"] && x.s.drafts(now: h(20)).count == 2)
 
         #expect(try x.s.acceptNew("n1", title: "  ", description: nil).hasPrefix("N1 accepted: ZAG-1 Dialog retries · 1h 30m"))
         let t = try #require(try x.tasks.find("ZAG-1"))
@@ -71,14 +71,14 @@ private func h(_ x: Double) -> Double { D0 + x * H }
             try x.s.addDrafts([([.init(id: "S1", session: "claude:s3", start: h(13), end: h(13.5), worked: 0.5 * H)], "Demo slides", "", "Slides", 0.5)],
                               day: day, now: h(20))
         }
-        let n4 = try #require(try x.s.drafts().first)
+        let n4 = try #require(try x.s.drafts(now: h(20)).first)
         #expect(n4.id == "N3" && n4.title == "Demo slides")
         // A second suggestion of the same title that day joins it; drafts older than 14 days are not shown.
         try x.s.store.db.transaction {
             try x.s.addDrafts([([.init(id: "S2", session: "claude:s3", start: h(13.6), end: h(13.9), worked: 0.3 * H)], "demo  SLIDES".lowercased()
                                 .replacingOccurrences(of: "  ", with: " "), "", "", 0.5)], day: day, now: h(20))
         }
-        #expect(try x.s.drafts().map(\.id) == ["N3"] && x.s.drafts()[0].stretches.count == 2)
+        #expect(try x.s.drafts(now: h(20)).map(\.id) == ["N3"] && x.s.drafts(now: h(20))[0].stretches.count == 2)
         #expect(try x.s.drafts(now: D0 + 15 * 86400).isEmpty && x.s.drafts(day, now: D0 + 15 * 86400).count == 1)
         try x.s.dropDrafts(ids: ["N3"])
         // Rejected work is not asked again; `again` asks anew and ids go on.
@@ -183,7 +183,7 @@ struct NewTaskJiraTests {
         let t = try #require(try x.tasks.find("OPS-101"))
         #expect(try t.jiraKey == "OPS-101" && t.description == "Edited" && x.tasks.links(t.id).map(\.how) == ["manual"])
         #expect(try x.s.meta("jira:last-project")?.string == "OPS" && x.s.jiraProjects().default == "OPS")
-        #expect(try x.s.drafts().isEmpty)
+        #expect(try x.s.drafts(now: h(20)).isEmpty)
     }
 
     /// A create whose reply was lost: the next try finds the issue instead of making a second one; a refused one
@@ -192,7 +192,7 @@ struct NewTaskJiraTests {
         let m = try JiraMock(state: Self.state(#""lose_post_replies": 1, "#)), x = try fixture(m)
         _ = try x.s.suggest(day, now: h(20))
         #expect(throws: TaskError.self) { try x.s.createInJira("N1", project: "PROJ") }
-        #expect(try issues(m).keys.sorted() == ["PROJ-1", "PROJ-103", "PROJ-2"] && x.tasks.find("PROJ-103") == nil && x.s.drafts().count == 1)
+        #expect(try issues(m).keys.sorted() == ["PROJ-1", "PROJ-103", "PROJ-2"] && x.tasks.find("PROJ-103") == nil && x.s.drafts(now: h(20)).count == 1)
         #expect(try x.s.jiraClaim("n1"))
         // The title was edited before trying again: the issue of the first try is still found, none is made.
         #expect(try x.s.createInJira("N1", project: "PROJ", title: "Edited title").hasPrefix("N1 accepted: PROJ-103 Edited title"))
@@ -202,7 +202,7 @@ struct NewTaskJiraTests {
         _ = try y.s.suggest(day, now: h(20))
         let refused = #expect(throws: TaskError.self) { try y.s.createInJira("N1", project: "PROJ") }
         #expect(refused?.description.contains("fields Zagon does not fill") == true)
-        #expect(try issues(r).count == 2 && y.s.meta("jira:create:N1") == nil && y.s.drafts().count == 1)
+        #expect(try issues(r).count == 2 && y.s.meta("jira:create:N1") == nil && y.s.drafts(now: h(20)).count == 1)
     }
 
     /// A try that ended unclear and found nothing blocks another one for a while; one that Jira answered with a key is

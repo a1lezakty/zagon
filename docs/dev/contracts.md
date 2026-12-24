@@ -276,6 +276,8 @@ Claude Code runs under several accounts on one machine: each `CLAUDE_CONFIG_DIR`
   alias's keys with its other rows (`Remote.forget`). The pace history (`Query.limitHistory(…, account:)`, default
   account unless given) still mixes sources; `Query.limits` gives each reading's `account`.
 
+- A reset in the middle of a window period lives in `meta` too (0.1.10): `limit_reset:<Store.limitKey>`, see Live status.
+
 ## Time rules
 
 - `working`: from a typed message (or the first agent event) to the last agent event before the next typed
@@ -349,14 +351,17 @@ NDJSON on stdout, keys in snake_case, one consistent read snapshot; the Mac app 
 - `{"type":"summary", day, engine, text, created, seq}` — a kept day or period summary (`summary` row) changed after
   `since` (`meta` `summary_seq:<day>`; `since` 0 sends all): `day` = `YYYY-MM-DD` or `from..to`, `text` = the
   `SummaryDoc` JSON (`Notify/SummaryDoc.swift`); the client stores it as its `summary` row of that day and engine;
-- `{"type":"limit", tool, window, used_pct, resets_at, window_minutes, ts, host, account, account_id}` — the current
+- `{"type":"limit", tool, window, used_pct, resets_at, window_minutes, ts, host, account, account_id, counted_from}` — the current
   reading per (tool, account, window) (`Store.latestLimits`), in every export; `host` (0.1.5) = the exporting store's
   `meta.host`; `account` (0.1.5) = its `[limits] account`, left out when not set; a line without them (0.1.4) = no
   account. Only the default account's readings: another Claude Code account's are
   `{"type":"account_limit", tool, window, used_pct, resets_at, window_minutes, ts, account_id}` (v8; no `host`, no
   `account`; `ExportImport` stores them under `account_id`, labeled by that name), which a client before v8 skips
   instead of mixing them into the default account's (the Mac's
-  `Remote.apply` takes host names of a server from its `session` / `day` lines only, not from this `host`);
+  `Remote.apply` takes host names of a server from its `session` / `day` lines only, not from this `host`).
+  `counted_from` (0.1.10, both types; left out without one) = since when readings count after a reset in the middle of the
+  period: the client takes the reset over (`Store.noteLimitReset`); while it knows of a reset in that period it leaves out
+  lines without `counted_from` (a server that has not seen it, or an older zagon);
 - unknown line types and keys must be ignored (the format only grows).
 
 `ExportImport(store:source:)` (`Export/ExportImport.swift`) is the reference client: it applies an export to
@@ -436,6 +441,19 @@ was written, not measured: the current reading per (tool, window) (`Store.latest
 is the highest percent of the newest window period (`resets_at` within 2 minutes of the latest), and a pace starts
 from the highest percent of the period up to its first reading (`Store.paceBase`).
 
+A limit can also be reset in the middle of its period: the percent drops, `resets_at` stays. `measured` on a `limits`
+line (0.1.10, `StatusLine.measuredAt`) = when the Claude Code process that draws the status line (`Sys.callerPid`) got the
+reading from the API: its values changed then, or came to a process that had first drawn the session without any. Kept per
+process of a session in `spool/.readers-<session>` (one session can be open in two terminals, each re-sending its own
+reading; processes that ended are dropped), removed with spool days; `zagon claude-wrap` readings are always measured at
+`ts`. Not known = left out: a session a process first draws with a reading (after `/clear` or `/resume`, zagon installed
+under a running one) until it changes, and a status line not started by Claude Code itself or a shell of its. A reading
+at least 5 points (`Store.resetDrop`) below the period's highest up to when it was measured is a reset (`Store.noteLimitReset`): `meta` `limit_reset:<Store.limitKey>` = `<since> <resets_at>`. For the rest of
+that period lines measured before it (or not known when) are not stored, readings before it do not count (current reading,
+pace, limit growth, the notice at the period's end), and the limit notifications of the window may be sent again. Stored readings of the period from the reset on that are at
+least 5 points above the one that proves it are deleted: they were re-sent ones. Only
+Claude Code readings (status line, wrapper) tell of a reset; Codex ones do not carry it.
+
 ## Settings (`~/.zagon/config.toml`)
 
 Every key is optional; the defaults below apply when it is missing. Times are local `HH:MM`, `""` turns a clock
@@ -498,7 +516,8 @@ timeout = 120             # seconds; on failure or timeout the plain summary is 
 original_command = ""     # written by `zagon install`: the status line command the wrapper runs
 ```
 
-Each threshold of a category notifies once per limit window (crossing two at once sends only the higher one).
+Each threshold of a category notifies once per limit window (crossing two at once sends only the higher one), and again
+after a reset in the middle of the window.
 Notification state lives in `meta` (`notify:<event key>` = the occurrence it was sent for; `telegram:offset`).
 
 ## Transcript archive (`Archive/`, `Sources/CZstd`)

@@ -61,7 +61,7 @@ import Testing
         #expect(live.first { $0.id == "claude:c1" }?.account == "corp")
         #expect(try Reports(store: s).sessions(limit: 10).first { $0.id == "claude:c1" }?.account == "corp")
         // Handoff finds a session in any account's folder.
-        #expect(Handoff.find("c1", claudeDirs: roots.map(\.root), codexHome: dir + "/none")?.2.hasPrefix(dir + "/home/.claude-corp/") == true)
+        #expect(Handoff.find("c1", claudeDirs: roots.map(\.root), codexHome: dir + "/none")?.2.hasPrefix((roots.last?.root ?? "-") + "/") == true)
         #expect(Handoff.find("c1", claudeDir: roots[0].root, codexHome: dir + "/none") == nil)
     }
 
