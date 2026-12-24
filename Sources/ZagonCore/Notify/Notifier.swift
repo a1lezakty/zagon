@@ -144,8 +144,9 @@ public final class Notifier {
         // Named like the limit notifications: another account by its name, the default one only beside another's.
         let others = Set(Accounts.labeled(try store.latestLimits(), now: now, localAccount: nil).compactMap { $0.1 == nil ? nil : $0.0.tool })
         try store.db.query("""
+            WITH \(Store.resetsSQL)
             SELECT tool, window, resets_at, max(used_pct), max(window_minutes), account FROM limit_snapshot
-            WHERE resets_at <= ? AND resets_at > ? GROUP BY tool, account, window, resets_at
+            WHERE resets_at <= ? AND resets_at > ? AND \(Store.sinceResetSQL) GROUP BY tool, account, window, resets_at
             """, [.real(now), .real(now - 6 * 3600)]) { r in
             let account = r.text(5) ?? Accounts.defaultName
             guard let tool = ToolKind(rawValue: r.text(0) ?? ""),

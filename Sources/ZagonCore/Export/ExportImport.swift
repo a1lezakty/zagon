@@ -110,10 +110,15 @@ public final class ExportImport {
             guard let tool = v["tool"]?.string.flatMap(ToolKind.init), let w = v["window"]?.string,
                   let pct = v["used_pct"]?.double, let ts = v["ts"]?.double else { return }
             let id = v["account_id"]?.string.flatMap { $0.isEmpty ? nil : $0 }
-            try store.addLimitSnapshot(LimitSnapshot(tool: tool, window: w, usedPct: pct, resetsAt: v["resets_at"]?.double,
-                                                     windowMinutes: v["window_minutes"]?.double.map { Int($0) }, ts: ts,
-                                                     account: id ?? Accounts.defaultName),
-                                       source: source)
+            let s = LimitSnapshot(tool: tool, window: w, usedPct: pct, resetsAt: v["resets_at"]?.double,
+                                  windowMinutes: v["window_minutes"]?.double.map { Int($0) }, ts: ts,
+                                  account: id ?? Accounts.defaultName)
+            // Once a reset of this period is known here, a server that has not seen it (idle, or an older zagon) still
+            // sends the old percent: left out until its line says it counts from a reset too.
+            // ponytail: a second reset within one period is not told apart from the first here.
+            let from = v["counted_from"]?.double
+            if let from { try store.noteLimitReset(s, at: from, imported: true) }
+            if try from != nil || store.limitReset(s) == nil { try store.addLimitSnapshot(s, source: source) }
             // The server's `[limits] account` (0.1.5; a line without it, also from an older server, = none), from the
             // default account's lines; another account's label is its own name (`account_id`).
             guard v["type"]?.string == "limit" else { return }

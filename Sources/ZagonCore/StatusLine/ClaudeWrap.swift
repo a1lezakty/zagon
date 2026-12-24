@@ -82,8 +82,8 @@ public enum ClaudeWrap {
     static func record(_ line: [UInt8], paths: ZagonPaths) {
         guard let input = statusInput(line) else { return }
         let ts = Sys.now()
-        if let l = StatusLine.limitsLine(input, ts: ts), StatusLine.shouldSpool(input, ts: ts, paths: paths) {
-            HookSpool.append(l.line, paths: paths, ts: ts)
+        if let l = StatusLine.spoolLine(input, ts: ts, paths: paths, live: true) {
+            HookSpool.append(l, paths: paths, ts: ts)
             mark(readingMark, paths: paths, ts: ts)
         }
     }

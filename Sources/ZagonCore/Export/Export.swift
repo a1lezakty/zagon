@@ -71,6 +71,8 @@ public enum Export {
         var host: String?, account: String?
         /// The reading's account when it is not the default one (v8, `LimitSnapshot.account`).
         var accountId: String?
+        /// Since when readings count after a reset in the middle of the period (0.1.10, `Store.limitReset`).
+        var countedFrom: Double?
     }
 
     /// Writes the lines through `write`; reads one consistent snapshot of the database. `version`: the CLI's
@@ -186,7 +188,8 @@ public enum Export {
             let other = l.account != Accounts.defaultName
             try out(LimitLine(type: other ? "account_limit" : "limit", tool: l.tool.rawValue, window: l.window,
                               usedPct: l.usedPct, resetsAt: l.resetsAt, windowMinutes: l.windowMinutes, ts: l.ts,
-                              host: other ? nil : store.host, account: other ? nil : account, accountId: other ? l.account : nil))
+                              host: other ? nil : store.host, account: other ? nil : account, accountId: other ? l.account : nil,
+                              countedFrom: try store.limitReset(l)))
         }
     }
 }

@@ -127,7 +127,8 @@ extension Store {
     /// Not simply the newest row: `ts` is when a reading was written, not when it was measured. A Claude Code status
     /// line left open re-sends its last reading every minute with a fresh time (on a busy server one in five rows is
     /// below the current usage), and a Codex rollout may still report a period that has already reset. Usage only grows
-    /// within a period, so its highest reading is the latest. A reading without `resets_at` counts as a period of its
+    /// within a period, so its highest reading is the latest; after a reset in the middle of the period (`limitReset`) only
+    /// the readings since then count. A reading without `resets_at` counts as a period of its
     /// own ending at its `ts`: it wins only when newer than the end of every known period.
     /// Accounts of one machine are told apart (`account`, from `CLAUDE_CONFIG_DIR`); readings imported from other
     /// machines under the same account name (`default` on each) still mix: while both are read, the one whose window
@@ -142,11 +143,12 @@ extension Store {
     static func latestLimits(_ db: SQLite) throws -> [LimitSnapshot] {
         var out: [LimitSnapshot] = []
         try db.query("""
-            WITH a AS (SELECT tool, account, window, used_pct, resets_at, window_minutes, ts,
+            WITH \(resetsSQL),
+                 a AS (SELECT tool, account, window, used_pct, resets_at, window_minutes, ts,
                               coalesce(resets_at, ts) AS period,
                               min(CASE WHEN resets_at > ts THEN resets_at END) OVER (PARTITION BY tool, account, window
                                 ORDER BY ts RANGE BETWEEN \(superseded) FOLLOWING AND UNBOUNDED FOLLOWING) AS later
-                       FROM limit_snapshot),
+                       FROM limit_snapshot WHERE \(sinceResetSQL)),
                  s AS (SELECT * FROM a WHERE later IS NULL OR later >= period - 120),
                  p AS (SELECT tool, account, window, max(period) AS period FROM s GROUP BY tool, account, window)
             SELECT tool, window, used_pct, resets_at, window_minutes, ts, account FROM (
@@ -163,16 +165,17 @@ extension Store {
 
     /// Where a pace up to reading `s` starts: the earliest reading of its window period between `from` and `to`, with
     /// the usage at that moment, the highest percent of the period so far (that reading itself may be an older one
-    /// re-sent, see `latestLimits`). The period starts `window_minutes` before its reset; without either, at `from`.
+    /// re-sent, see `latestLimits`). The period starts `window_minutes` before its reset, or at a reset in its middle
+    /// (`limitReset`); without either, at `from`.
     static func paceBase(_ db: SQLite, _ s: LimitSnapshot, from: Timestamp, to: Timestamp) throws -> (pct: Double, ts: Timestamp)? {
         try db.one("""
             WITH w AS (SELECT used_pct, ts FROM limit_snapshot
                        WHERE tool = ?1 AND window = ?2 AND account = ?7 AND abs(coalesce(resets_at, 0) - coalesce(?3, 0)) < 120
-                         AND ts >= coalesce(?3 - ?6 * 60, ?4))
+                         AND ts >= max(coalesce(?3 - ?6 * 60, ?4), ?8))
             SELECT (SELECT max(used_pct) FROM w WHERE ts <= f.ts), f.ts
             FROM (SELECT min(ts) AS ts FROM w WHERE ts >= ?4 AND ts <= ?5) f WHERE f.ts IS NOT NULL
             """, [.text(s.tool.rawValue), .text(s.window), .of(s.resetsAt), .real(from), .real(to), .of(s.windowMinutes),
-                  .text(s.account)]) {
+                  .text(s.account), .real(limitReset(db, s) ?? 0)]) {
             ($0.real(0), $0.real(1))
         }
     }
@@ -181,27 +184,39 @@ extension Store {
 /// One limit's usage as its readings come in, oldest first. Usage only grows within a window period (`resets_at` within
 /// 2 minutes), so a lower reading is an older one re-sent and the period's highest so far stands (see
 /// `Store.latestLimits`); a reading of a period before the current one is a late report and is skipped. A reading without
-/// `resets_at` belongs to the current period while that has not reset, else it opens a new one.
+/// `resets_at` belongs to the current period while that has not reset, else it opens a new one. A reset in the middle of a
+/// period (`Store.limitReset`, only the last one is known) opens a new one too.
 struct LimitUsage {
     let tool: String, window: String, account: String
     /// The usage now and its period's reset; nil before any reading.
     private(set) var pct: Double?, resets: Timestamp?
+    /// A reset in the middle of a period, not reached yet.
+    private var reset: Timestamp?
 
     /// The usage just before `t`: the highest reading of the newest period seen before it.
     /// ponytail: scans the window's whole history before `t`; bound it once `limit_snapshot` holds years.
     init(_ db: SQLite, tool: String, window: String, before t: Timestamp, account: String = Accounts.defaultName) throws {
         self.tool = tool; self.window = window; self.account = account
+        let key = "limit_reset:" + Store.limitKey(LimitSnapshot(tool: ToolKind(rawValue: tool) ?? .claude, window: window, usedPct: 0, ts: 0,
+                                                                account: account))
+        reset = try db.one("SELECT CAST(value AS REAL) FROM meta WHERE key = ?", [.text(key)]) { $0.real(0) }
+        var since = 0.0
+        if let m = reset, m < t { since = m; reset = nil }
         if let (p, r) = try db.one("""
-            SELECT max(used_pct), resets_at FROM limit_snapshot WHERE tool = ?1 AND window = ?2 AND account = ?4 AND ts < ?3
+            SELECT max(used_pct), resets_at FROM limit_snapshot WHERE tool = ?1 AND window = ?2 AND account = ?4 AND ts < ?3 AND ts >= ?5
               AND coalesce(resets_at, ts) >= (SELECT max(coalesce(resets_at, ts)) FROM limit_snapshot
                                               WHERE tool = ?1 AND window = ?2 AND account = ?4 AND ts < ?3) - 120
-            """, [.text(tool), .text(window), .real(t), .text(account)], { ($0.optReal(0), $0.optReal(1)) }), let p {
+            """, [.text(tool), .text(window), .real(t), .text(account), .real(since)], { ($0.optReal(0), $0.optReal(1)) }), let p {
             pct = p; resets = r
         }
     }
 
     /// Folds one reading taken at `ts` in: nil = skipped, true = it opened a new period after a known one.
     mutating func add(_ v: Double, resets r: Timestamp?, at ts: Timestamp) -> Bool? {
+        if let m = reset, ts >= m {
+            reset = nil
+            if pct != nil, let r, let cur = resets, abs(r - cur) <= 120 { pct = v; resets = r; return true }
+        }
         guard let p = pct else { pct = v; resets = r; return false }
         switch (r, resets) {
         case let (r?, cur?):

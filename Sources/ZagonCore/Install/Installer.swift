@@ -900,7 +900,7 @@ public struct Installer {
     /// the AI of summaries and task suggestions, Jira (never its token).
     public func info() throws -> [String] {
         var out: [String] = []
-        // The status line keeps each session's last reading in `spool/.limits-<session>` (StatusLine.shouldSpool),
+        // The status line keeps each session's last reading in `spool/.limits-<session>` (StatusLine.spoolLine),
         // rewritten at least once a minute while it runs; SpoolIngest drops them after 7 days.
         let spool = o.paths.spool
         let last = Sys.listDir(spool).filter { $0.hasPrefix(".limits-") }.compactMap { Sys.mtime(spool + "/" + $0) }.max()

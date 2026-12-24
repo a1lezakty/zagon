@@ -61,13 +61,13 @@ import Testing
             Array(#"{"session_id":"\#(session)","rate_limits":{"five_hour":{"used_percentage":\#(pct),"resets_at":1761900000}}}"#.utf8)
         }
         let t = 1_761_800_000.0
-        #expect(StatusLine.shouldSpool(input(62), ts: t, paths: paths))
-        #expect(!StatusLine.shouldSpool(input(62), ts: t + 5, paths: paths))     // redrawn, same values
-        #expect(StatusLine.shouldSpool(input(63), ts: t + 10, paths: paths))     // changed
-        #expect(!StatusLine.shouldSpool(input(63), ts: t + 50, paths: paths))
-        #expect(StatusLine.shouldSpool(input(63), ts: t + 71, paths: paths))     // a minute later: refreshed
-        #expect(StatusLine.shouldSpool(input(63, session: "s2"), ts: t + 72, paths: paths))  // per session
-        #expect(!StatusLine.shouldSpool(Array("{}".utf8), ts: t + 73, paths: paths))        // no reading at all
+        #expect(StatusLine.spoolLine(input(62), ts: t, paths: paths) != nil)
+        #expect(StatusLine.spoolLine(input(62), ts: t + 5, paths: paths) == nil)     // redrawn, same values
+        #expect(StatusLine.spoolLine(input(63), ts: t + 10, paths: paths) != nil)     // changed
+        #expect(StatusLine.spoolLine(input(63), ts: t + 50, paths: paths) == nil)
+        #expect(StatusLine.spoolLine(input(63), ts: t + 71, paths: paths) != nil)     // a minute later: refreshed
+        #expect(StatusLine.spoolLine(input(63, session: "s2"), ts: t + 72, paths: paths) != nil)  // per session
+        #expect(StatusLine.spoolLine(Array("{}".utf8), ts: t + 73, paths: paths) == nil)        // no reading at all
         // Old state files go with old spool days.
         let store = try Store(path: ":memory:")
         try SpoolIngest.run(store: store, spoolDir: paths.spool, retainDays: 7, now: Sys.now() + 8 * 86400)
